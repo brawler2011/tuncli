@@ -16,7 +16,12 @@ const (
 	Mark      = 354
 	TunDevice = "tuncli0"
 	ProxyPort = 2080
-	ProbeURL  = "https://www.gstatic.com/generate_204"
+	// Transparent (redir) listener for sockets bound to the physical uplink
+	// that try to reach a fake-ip address. tuncli-guard.nft DNATs them here.
+	RedirPort = 2081
+	// Must match the fake-ip range hardcoded in tuncli-guard.nft.
+	FakeIPRange = "198.18.0.1/16"
+	ProbeURL    = "https://www.gstatic.com/generate_204"
 	// Group names used by the CLI.
 	GroupSelect   = "PROXY"
 	GroupAuto     = "AUTO"
@@ -45,6 +50,7 @@ type config struct {
 	Profile        profile                  `yaml:"profile"`
 	Providers      map[string]proxyProvider `yaml:"proxy-providers"`
 	Groups         []group                  `yaml:"proxy-groups"`
+	Listeners      []listener               `yaml:"listeners,omitempty"`
 	Tun            tun                      `yaml:"tun"`
 	DNS            dns                      `yaml:"dns"`
 	RuleProviders  map[string]ruleProvider  `yaml:"rule-providers,omitempty"`
@@ -81,6 +87,13 @@ type group struct {
 	URL       string   `yaml:"url,omitempty"`
 	Interval  int      `yaml:"interval,omitempty"`
 	Tolerance int      `yaml:"tolerance,omitempty"`
+}
+
+type listener struct {
+	Name   string `yaml:"name"`
+	Type   string `yaml:"type"`
+	Port   int    `yaml:"port"`
+	Listen string `yaml:"listen"`
 }
 
 type tun struct {
@@ -175,7 +188,7 @@ func Config(in Input) ([]byte, error) {
 			Enable:       true,
 			IPv6:         true,
 			EnhancedMode: "fake-ip",
-			FakeIPRange:  "198.18.0.1/16",
+			FakeIPRange:  FakeIPRange,
 			FakeIPFilter: []string{"+.lan", "+.local", "+.localdomain", "+.home.arpa", "+.internal", "localhost",
 				"+.ntp.org", "time.*.com", "+.msftconnecttest.com", "+.msftncsi.com"},
 			// DNS queries follow the rules, so they go through the VPN
@@ -203,6 +216,14 @@ func Config(in Input) ([]byte, error) {
 			StrictRoute:         true,
 			DNSHijack:           []string{"any:53", "tcp://any:53"},
 		}
+		// A socket bound to the uplink (SO_BINDTODEVICE, e.g. NetworkManager's
+		// connectivity check) bypasses the TUN routes, so a fake-ip address it
+		// got from DNS leads nowhere and the kill switch drops it. The guard
+		// DNATs such connections to the uplink's own address on this port, and
+		// mihomo maps the fake IP back to the domain and routes it by the rules.
+		// It has to listen on all addresses because the uplink's address
+		// changes; the guard drops this port for anything not from the host.
+		c.Listeners = []listener{{Name: "uplink-redir", Type: "redir", Port: RedirPort, Listen: "0.0.0.0"}}
 	}
 
 	c.Rules = append(c.Rules, localRules...)

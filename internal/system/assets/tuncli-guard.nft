@@ -13,13 +13,34 @@
 #     auto-route sends LAN subnets straight to the interface, not into the TUN,
 #     and DNS to the router must go through the VPN to avoid leaking names
 #   - DHCP / DHCPv6 / IPv6 neighbour discovery, so the link can come up
+#
+# Sockets bound to the uplink (SO_BINDTODEVICE, e.g. NetworkManager's
+# connectivity check) ignore the TUN routes. When they connect to a fake-ip
+# address (198.18.0.0/16, mihomo's DNS answer) over TCP, they are DNATed to
+# mihomo's redir listener (port 2081) on the uplink's own address instead of
+# being dropped, so they go through the VPN too. That port only accepts
+# connections from the host itself.
 
 table inet tuncli_guard
 delete table inet tuncli_guard
 
 table inet tuncli_guard {
+	# Netfilter runs every nat chain at the NAT hook (-100), whatever its own
+	# priority, so the output filter below sits after it (priority 0): it sees
+	# the packet after the DNAT, rerouted to lo, and accepts it there. A packet
+	# this chain does not rewrite still leaves on the uplink and is dropped.
+	chain bound_fakeip {
+		type nat hook output priority dstnat; policy accept;
+		oifname != { "lo", "tuncli0" } ip daddr 198.18.0.0/16 meta l4proto tcp dnat ip to ip saddr : 2081
+	}
+
+	chain input {
+		type filter hook input priority -150; policy accept;
+		tcp dport 2081 iifname != "lo" drop
+	}
+
 	chain output {
-		type filter hook output priority -150; policy drop;
+		type filter hook output priority filter; policy drop;
 		oifname "lo" accept
 		oifname "tuncli0" accept
 		meta mark 354 accept
