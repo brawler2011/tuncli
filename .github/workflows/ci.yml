@@ -10,45 +10,27 @@ permissions:
 
 jobs:
   check:
-    name: Check and Build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - run: make check
+      - run: make build
 
-      - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
-
-      - name: Check
-        run: make check
-
-      - name: Build
-        run: make build
-
-  tun-smoke:
-    name: Linux TUN routing smoke test
+  e2e:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Prepare TUN
+      - name: Prepare namespaces, TUN and nftables
         run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           test -c /dev/net/tun || sudo modprobe tun
-          test -c /dev/net/tun
-          sudo modprobe br_netfilter
-      - name: Test real TUN routing in isolated namespaces
-        run: |
           sudo apt-get update
-          sudo apt-get install -y nftables
-          make test-guard
-          make test-tun
+          sudo apt-get install -y nftables jq
+      - run: make test-e2e

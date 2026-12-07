@@ -1,7 +1,17 @@
 package main
 
-import "github.com/brawler2011/tuncli/cmd"
+import (
+	"fmt"
+	"os"
+
+	"github.com/brawler2011/tuncli/cmd"
+)
+
+var version = "dev"
 
 func main() {
-	cmd.Execute()
+	if err := cmd.Execute(version); err != nil {
+		fmt.Fprintln(os.Stderr, "tuncli:", err)
+		os.Exit(1)
+	}
 }
