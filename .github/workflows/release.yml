@@ -2,49 +2,32 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
 
 permissions:
   contents: write
 
 jobs:
   release:
-    name: Build and Release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-
-      - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
-
-      - name: Check
-        run: make check
-
-      - name: Test real TUN routing
+      - name: Prepare namespaces, TUN and nftables
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nftables
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           test -c /dev/net/tun || sudo modprobe tun
-          make test-guard
-          make test-tun
-
-      - name: Build and Package Assets
-        run: make release
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+          sudo apt-get update
+          sudo apt-get install -y nftables jq
+      - run: make check
+      - run: make test-e2e
+      - run: make release
+      - uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/tuncli-linux-amd64.tar.gz
             dist/tuncli-linux-arm64.tar.gz
-          draft: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

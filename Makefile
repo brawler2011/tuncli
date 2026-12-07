@@ -1,90 +1,49 @@
-.DEFAULT_GOAL := build
-
 GO ?= go
-GOLANGCI_LINT ?= golangci-lint
-BINARY_NAME := tuncli
 BUILD_DIR ?= build
 DIST_DIR ?= dist
-PREFIX ?= /usr/local
-DESTDIR ?=
-BUILD_TAGS := with_gvisor,with_dhcp,with_wireguard,with_utls,with_clash_api,with_quic,with_grpc,with_v2ray_api
-GO_FILES := $(shell find cmd pkg -type f -name '*.go') main.go
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -s -w -X main.version=$(VERSION)
+# mihomo used by tests; override MIHOMO to test against another binary.
+MIHOMO_VERSION ?= v1.19.34
+MIHOMO ?= $(BUILD_DIR)/mihomo
 
-.PHONY: help build test vet lint fmt fmt-check check check-all test-tun test-guard release install clean
+.PHONY: build test test-e2e check fmt release install clean help
 
-help:
-	@printf '%s\n' \
-	  'build      Build build/tuncli (default)' \
-	  'test       Run all unprivileged Go tests' \
-	  'test-guard Run leak protection tests in isolated Linux network namespaces' \
-	  'test-tun   Run real TUN tests in isolated Linux network namespaces' \
-	  'check-all  Run check plus real TUN tests (requires Linux TUN)' \
-	  'vet        Run go vet' \
-	  'lint       Run golangci-lint' \
-	  'fmt        Format Go sources' \
-	  'fmt-check  Check Go formatting without editing files' \
-	  'check      Check formatting, linters, and tests' \
-	  'release    Package Linux amd64 and arm64 releases in dist/' \
-	  'install    Build and install to DESTDIR/PREFIX/bin' \
-	  'clean      Remove build and release directories'
+build: ## Build build/tuncli
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(BUILD_DIR)/tuncli .
 
-build:
-	mkdir -p "$(BUILD_DIR)"
-	$(GO) build -tags '$(BUILD_TAGS)' -o "$(BUILD_DIR)/$(BINARY_NAME)" .
+$(BUILD_DIR)/mihomo:
+	mkdir -p $(BUILD_DIR)
+	curl -fsSL https://github.com/MetaCubeX/mihomo/releases/download/$(MIHOMO_VERSION)/mihomo-linux-amd64-$(MIHOMO_VERSION).gz | gunzip >$@.tmp
+	chmod +x $@.tmp
+	mv $@.tmp $@
 
-test:
-	$(GO) test -timeout 2m -tags '$(BUILD_TAGS)' ./...
+test: $(MIHOMO) ## Unit tests, generated configs validated by mihomo -t
+	MIHOMO_BIN=$(abspath $(MIHOMO)) $(GO) test ./...
 
-test-tun:
-	mkdir -p "$(BUILD_DIR)"
-	$(GO) test -c -tags '$(BUILD_TAGS),tun_smoke' -o "$(BUILD_DIR)/tun-smoke.test" ./pkg/runner
-	bash scripts/test-tun.sh "$(BUILD_DIR)/tun-smoke.test"
+test-e2e: build $(MIHOMO) ## End-to-end test in throwaway network namespaces (no root)
+	test/netns-test.sh $(BUILD_DIR)/tuncli $(MIHOMO)
 
-test-guard:
-	mkdir -p "$(BUILD_DIR)"
-	$(GO) test -c -tags '$(BUILD_TAGS),tun_smoke' -o "$(BUILD_DIR)/guard-smoke.test" ./pkg/service
-	bash scripts/test-guard.sh "$(BUILD_DIR)/guard-smoke.test"
+check: ## gofmt, vet, unit tests
+	@test -z "$$(gofmt -l .)" || { gofmt -l .; exit 1; }
+	$(GO) vet ./...
+	$(MAKE) test
 
-check-all: check test-guard test-tun
+fmt: ## Format sources
+	gofmt -w .
 
-vet:
-	$(GO) vet -tags '$(BUILD_TAGS)' ./...
-
-lint:
-	$(GOLANGCI_LINT) run --build-tags '$(BUILD_TAGS),tun_smoke' ./...
-
-fmt:
-	gofmt -w $(GO_FILES)
-
-fmt-check:
-	@set -eu; unformatted="$$(gofmt -l $(GO_FILES))"; \
-	if [ -n "$$unformatted" ]; then \
-	  printf 'Run make fmt to format:\n%s\n' "$$unformatted"; exit 1; \
-	fi
-
-check: fmt-check lint test
-
-release:
-	mkdir -p "$(DIST_DIR)"
-	@set -eu; for arch in amd64 arm64; do \
-	  binary="$(BINARY_NAME)-linux-$$arch"; \
-	  CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build \
-	    -tags '$(BUILD_TAGS)' -ldflags='-s -w' -o "$(DIST_DIR)/$$binary" .; \
-	  tar -czf "$(DIST_DIR)/$$binary.tar.gz" -C "$(DIST_DIR)" "$$binary"; \
-	  rm -f -- "$(DIST_DIR)/$$binary"; \
+release: ## Build dist/tuncli-linux-{amd64,arm64}.tar.gz
+	mkdir -p $(DIST_DIR)
+	for arch in amd64 arm64; do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o $(DIST_DIR)/tuncli-linux-$$arch . && \
+		tar -C $(DIST_DIR) -czf $(DIST_DIR)/tuncli-linux-$$arch.tar.gz tuncli-linux-$$arch || exit 1; \
 	done
 
-install: build
-	install -Dm755 "$(BUILD_DIR)/$(BINARY_NAME)" "$(DESTDIR)$(PREFIX)/bin/$(BINARY_NAME)"
+install: build ## Install binary and systemd units (sudo)
+	sudo $(BUILD_DIR)/tuncli service install
 
-clean:
-	@set -eu; repo="$$(pwd -P)"; \
-	for dir in "$(BUILD_DIR)" "$(DIST_DIR)"; do \
-	  [ -n "$$dir" ] || { echo 'Refusing to clean an empty path' >&2; exit 1; }; \
-	  resolved="$$(realpath -m -- "$$dir")"; \
-	  case "$$resolved" in \
-	    "$$repo"/*) ;; \
-	    *) echo "Refusing to clean outside a repository subdirectory: $$dir" >&2; exit 1 ;; \
-	  esac; \
-	done; \
-	rm -rf -- "$(BUILD_DIR)" "$(DIST_DIR)"
+clean: ## Remove build output
+	rm -rf $(BUILD_DIR) $(DIST_DIR)
+
+help: ## List targets
+	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-10s %s\n", $$1, $$2}'

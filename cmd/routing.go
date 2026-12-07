@@ -3,213 +3,212 @@ package cmd
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
-	"time"
 
-	"github.com/brawler2011/tuncli/pkg/config"
-	"github.com/brawler2011/tuncli/pkg/routing"
 	"github.com/spf13/cobra"
+
+	"github.com/brawler2011/tuncli/internal/state"
 )
 
-func newRoutingCommand() *cobra.Command {
-	root := &cobra.Command{Use: "routing", Short: "Manage domain routing (applied immediately by the service)"}
-	change := func(fn func(*routing.Policy, []string, *cobra.Command) error) func(*cobra.Command, []string) error {
-		return func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.LoadConfig()
+func (a *app) modeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:       "mode tun|proxy",
+		Short:     "tun: whole system with kill switch; proxy: only 127.0.0.1:2080",
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		ValidArgs: []string{"tun", "proxy"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			st, err := a.store.Settings()
 			if err != nil {
 				return err
 			}
-			if cfg.Routing == nil {
-				cfg.Routing = routing.New()
-			}
-			if cfg.Routing.Presets == nil {
-				cfg.Routing.Presets = map[string]routing.Outbound{}
-			}
-			if err = fn(cfg.Routing, args, cmd); err != nil {
-				return err
-			}
-			if err = config.SaveConfig(cfg); err != nil {
-				return err
-			}
-			routingSaved(cmd, "Routing settings saved.")
-			return nil
-		}
-	}
-	preset := &cobra.Command{Use: "preset", Short: "Manage presets"}
-	preset.AddCommand(&cobra.Command{Use: "list", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, _ []string) {
-		for _, p := range routing.Presets {
-			cmd.Printf("%s  recommended=%s  %s%s\n", p.ID, p.Recommended, routing.BaseURL, p.File)
-		}
-	}})
-	enable := &cobra.Command{Use: "enable <preset>", Args: cobra.ExactArgs(1), RunE: change(func(p *routing.Policy, args []string, cmd *cobra.Command) error {
-		preset, err := routing.Find(args[0])
-		if err != nil {
-			return err
-		}
-		value, _ := cmd.Flags().GetString("outbound")
-		o := preset.Recommended
-		if value != "" {
-			o = routing.Outbound(value)
-		}
-		if err = o.Validate(); err != nil {
-			return err
-		}
-		p.Presets[preset.ID] = o
-		p.Enabled = true
-		return nil
-	})}
-	enable.Flags().String("outbound", "", "Route: direct or vpn (default: preset recommendation)")
-	preset.AddCommand(enable)
-	preset.AddCommand(&cobra.Command{Use: "disable <preset>", Args: cobra.ExactArgs(1), RunE: change(func(p *routing.Policy, args []string, _ *cobra.Command) error {
-		if _, err := routing.Find(args[0]); err != nil {
-			return err
-		}
-		delete(p.Presets, args[0])
-		return nil
-	})})
-	root.AddCommand(preset)
-	rule := &cobra.Command{Use: "rule", Short: "Manage personal domain rules"}
-	add := &cobra.Command{Use: "add <domain>", Args: cobra.ExactArgs(1), RunE: change(func(p *routing.Policy, args []string, cmd *cobra.Command) error {
-		domain, err := routing.Normalize(args[0])
-		if err != nil {
-			return err
-		}
-		s, _ := cmd.Flags().GetBool("suffix")
-		value, _ := cmd.Flags().GetString("outbound")
-		o := routing.Outbound(value)
-		if err = o.Validate(); err != nil {
-			return err
-		}
-		r := routing.Rule{Domain: domain, Suffix: s, Outbound: o}
-		for i, old := range p.Rules {
-			if old.Domain == domain && old.Suffix == s {
-				p.Rules[i] = r
-				p.Enabled = true
-				return nil
-			}
-		}
-		p.Rules = append(p.Rules, r)
-		p.Enabled = true
-		return nil
-	})}
-	add.Flags().Bool("suffix", false, "Include the domain and all subdomains")
-	add.Flags().String("outbound", "", "Route: direct or vpn")
-	_ = add.MarkFlagRequired("outbound")
-	rule.AddCommand(add)
-	remove := &cobra.Command{Use: "remove <domain>", Short: "Remove exact rule (use --suffix for a suffix rule)", Args: cobra.ExactArgs(1), RunE: change(func(p *routing.Policy, args []string, cmd *cobra.Command) error {
-		d, err := routing.Normalize(args[0])
-		if err != nil {
-			return err
-		}
-		suffix, _ := cmd.Flags().GetBool("suffix")
-		for i, r := range p.Rules {
-			if r.Domain == d && r.Suffix == suffix {
-				p.Rules = append(p.Rules[:i], p.Rules[i+1:]...)
-				return nil
-			}
-		}
-		return fmt.Errorf("domain rule %s (suffix=%t) not found", d, suffix)
-	})}
-	remove.Flags().Bool("suffix", false, "Remove the suffix rule")
-	rule.AddCommand(remove)
-	root.AddCommand(rule)
-	root.AddCommand(&cobra.Command{Use: "default <direct|vpn>", Args: cobra.ExactArgs(1), RunE: change(func(p *routing.Policy, args []string, _ *cobra.Command) error {
-		o := routing.Outbound(args[0])
-		if err := o.Validate(); err != nil {
-			return err
-		}
-		p.Default = o
-		p.Enabled = true
-		return nil
-	})})
-	for _, enabled := range []bool{false, true} {
-		name := "disable"
-		if enabled {
-			name = "enable"
-		}
-		root.AddCommand(&cobra.Command{Use: name, Args: cobra.NoArgs, RunE: change(func(p *routing.Policy, _ []string, _ *cobra.Command) error { p.Enabled = enabled; return nil })})
-	}
-	root.AddCommand(&cobra.Command{Use: "show", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		cfg, err := config.LoadConfig()
-		if err != nil {
-			return err
-		}
-		p := cfg.Routing
-		if p == nil {
-			p = routing.New()
-		}
-		cmd.Printf("Enabled: %t\nDefault: %s\n", p.Enabled, p.Default)
-		cmd.Println("Personal rules:")
-		if len(p.Rules) == 0 {
-			cmd.Println("  (none)")
-		}
-		for _, e := range (&routing.Prepared{Policy: p}).Entries() {
-			if domains, ok := e.Match["domain"].([]string); ok {
-				cmd.Printf("  %s (exact) -> %s\n", domains[0], e.Outbound)
-			}
-			if domains, ok := e.Match["domain_suffix"].([]string); ok {
-				cmd.Printf("  %s (suffix) -> %s\n", domains[0], e.Outbound)
-			}
-		}
-		dir, err := config.GetConfigDir()
-		if err != nil {
-			return err
-		}
-		cache := routing.NewCache(filepath.Join(dir, "routing"))
-		for _, preset := range routing.Presets {
-			o, ok := p.Presets[preset.ID]
-			state := "disabled"
-			if ok {
-				state = string(o)
-			}
-			cmd.Printf("Preset %s: %s\nSource: %s%s\n", preset.ID, state, routing.BaseURL, preset.File)
-			record, err := cache.Inspect(preset.ID)
+			st.Mode = state.Mode(args[0])
+			running := a.api.Running(ctx)
+			snap, err := a.store.Snapshot()
 			if err != nil {
-				cmd.Printf("Cache: unavailable (%v)\n", err)
-			} else {
-				fresh := "fresh"
-				if time.Since(record.Checked) >= routing.FreshFor {
-					fresh = "stale"
+				return err
+			}
+			if err := a.store.SaveSettings(st); err != nil {
+				return err
+			}
+			// Never leave a window without protection: to tun, guard first;
+			// to proxy, drop the TUN first.
+			if running && st.Mode == state.Tun {
+				if err := a.guard(); err != nil {
+					return errors.Join(err, a.store.Restore(snap))
 				}
-				cmd.Printf("Cache: %s, checked=%s, SHA-256=%s\n", fresh, record.Checked.Format(time.RFC3339), record.SHA256)
 			}
-		}
-		routingSaved(cmd, "Settings shown.")
-		return nil
-	}})
-	root.AddCommand(&cobra.Command{Use: "update", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		cfg, err := config.LoadConfig()
-		if err != nil {
-			return err
-		}
-		if cfg.Routing == nil {
-			cmd.Println("No enabled presets.")
+			if err := a.apply(ctx); err != nil {
+				err = errors.Join(err, a.store.Restore(snap))
+				if running {
+					err = errors.Join(err, a.guard()) // back to the old mode's guard
+				}
+				return err
+			}
+			if running && st.Mode == state.Proxy {
+				if err := a.guard(); err != nil {
+					return err
+				}
+			}
+			a.printf("mode: %s\n", st.Mode)
 			return nil
-		}
-		copyPolicy := *cfg.Routing
-		copyPolicy.Enabled = true
-		dir, err := config.GetConfigDir()
+		},
+	}
+}
+
+func (a *app) defaultCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:       "default vpn|direct",
+		Short:     "Where traffic goes when no rule matches",
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		ValidArgs: []string{"vpn", "direct"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			st, err := a.store.Settings()
+			if err != nil {
+				return err
+			}
+			st.Default = state.Outbound(args[0])
+			if err := a.change(cmd.Context(), func() error { return a.store.SaveSettings(st) }); err != nil {
+				return err
+			}
+			a.printf("default: %s\n", st.Default)
+			return nil
+		},
+	}
+}
+
+func (a *app) ruleCmd() *cobra.Command {
+	c := &cobra.Command{Use: "rule", Short: "Personal domain rules (applied immediately)"}
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "Show personal rules, most specific first",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			rules, err := a.store.Rules()
+			if err != nil {
+				return err
+			}
+			if len(rules) == 0 {
+				a.printf("no personal rules\n")
+			}
+			for _, r := range state.SortRules(rules) {
+				a.printf("%-6s %s\n", r.Outbound, r.Key())
+			}
+			return nil
+		},
+	}
+	var suffix bool
+	add := &cobra.Command{
+		Use:   "add <domain> vpn|direct",
+		Short: "Route a domain (with --suffix: and its subdomains)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := state.NormalizeDomain(args[0])
+			if err != nil {
+				return err
+			}
+			o, err := state.ParseOutbound(args[1])
+			if err != nil {
+				return err
+			}
+			rules, err := a.store.Rules()
+			if err != nil {
+				return err
+			}
+			r := state.Rule{Domain: d, Suffix: suffix, Outbound: o}
+			if err := a.change(cmd.Context(), func() error { return a.store.SaveRules(state.AddRule(rules, r)) }); err != nil {
+				return err
+			}
+			a.printf("rule: %s → %s\n", r.Key(), o)
+			return nil
+		},
+	}
+	add.Flags().BoolVar(&suffix, "suffix", false, "also match all subdomains")
+	var rmSuffix bool
+	remove := &cobra.Command{
+		Use:     "remove <domain>",
+		Aliases: []string{"rm"},
+		Short:   "Remove a personal rule",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := state.NormalizeDomain(args[0])
+			if err != nil {
+				return err
+			}
+			rules, err := a.store.Rules()
+			if err != nil {
+				return err
+			}
+			key := state.Rule{Domain: d, Suffix: rmSuffix}.Key()
+			rest, ok := state.RemoveRule(rules, key)
+			if !ok {
+				return fmt.Errorf("no rule for %s (see 'tuncli rule list')", key)
+			}
+			if err := a.change(cmd.Context(), func() error { return a.store.SaveRules(rest) }); err != nil {
+				return err
+			}
+			a.printf("removed: %s\n", key)
+			return nil
+		},
+	}
+	remove.Flags().BoolVar(&rmSuffix, "suffix", false, "remove the subdomain rule")
+	c.AddCommand(list, add, remove)
+	return c
+}
+
+func (a *app) presetCmd() *cobra.Command {
+	c := &cobra.Command{Use: "preset", Short: "Community domain lists: ru (→ direct), ai (→ vpn)"}
+	ids := []string{}
+	for _, p := range state.Presets {
+		ids = append(ids, p.ID)
+	}
+	set := func(cmd *cobra.Command, id string, o state.Outbound) error {
+		st, err := a.store.Settings()
 		if err != nil {
 			return err
 		}
-		_, warnings, err := routing.NewCache(filepath.Join(dir, "routing")).Prepare(cmd.Context(), &copyPolicy, true)
-		for _, w := range warnings {
-			cmd.PrintErrln("Warning:", w)
+		if o == state.Off {
+			delete(st.Presets, id)
+		} else {
+			st.Presets[id] = o
 		}
-		if err != nil {
-			return errors.Join(errors.New("routing update failed; previous verified copies retained where available"), err)
+		if err := a.change(cmd.Context(), func() error { return a.store.SaveSettings(st) }); err != nil {
+			return err
 		}
-		routingSaved(cmd, "Routing lists updated.")
+		a.printf("preset %s: %s\n", id, o)
 		return nil
-	}})
-	return root
-}
-func init() { rootCmd.AddCommand(newRoutingCommand()) }
-
-func routingSaved(cmd *cobra.Command, message string) {
-	if config.Directory != "" {
-		cmd.Println(message, "Applied to the running VPN; a stopped VPN stays stopped.")
-	} else {
-		cmd.Println(message, "Changes apply on next VPN start.")
 	}
+	enable := &cobra.Command{
+		Use:       "enable <id> [vpn|direct]",
+		Short:     "Route a preset (default: its recommended outbound)",
+		Args:      cobra.RangeArgs(1, 2),
+		ValidArgs: ids,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := state.FindPreset(args[0])
+			if err != nil {
+				return err
+			}
+			o := p.Recommended
+			if len(args) == 2 {
+				if o, err = state.ParseOutbound(args[1]); err != nil {
+					return err
+				}
+			}
+			return set(cmd, p.ID, o)
+		},
+	}
+	disable := &cobra.Command{
+		Use:       "disable <id>",
+		Short:     "Stop routing a preset",
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: ids,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p, err := state.FindPreset(args[0])
+			if err != nil {
+				return err
+			}
+			return set(cmd, p.ID, state.Off)
+		},
+	}
+	c.AddCommand(enable, disable)
+	return c
 }

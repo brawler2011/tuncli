@@ -1,0 +1,42 @@
+#!/usr/sbin/nft -f
+# Fail-closed kill switch. Loaded before network-pre.target, so nothing leaves
+# the machine until mihomo brings up the TUN. If mihomo dies, the TUN goes away
+# and traffic is dropped again. Ported from tuncli's inet tuncli_guard table.
+#
+# Allowed:
+#   - loopback
+#   - the TUN device (vpn0): everything mihomo routes
+#   - mihomo's own sockets (routing-mark 354): VPN transport, DIRECT rules,
+#     subscription and rule-set downloads
+#   - Linux bridges (Docker, libvirt, kind): local, never leaves the host
+#   - the local network (RFC 1918, link-local, ULA), except DNS: mihomo's
+#     auto-route sends LAN subnets straight to the interface, not into the TUN,
+#     and DNS to the router must go through the VPN to avoid leaking names
+#   - DHCP / DHCPv6 / IPv6 neighbour discovery, so the link can come up
+
+table inet tuncli_guard
+delete table inet tuncli_guard
+
+table inet tuncli_guard {
+	chain output {
+		type filter hook output priority -150; policy drop;
+		oifname "lo" accept
+		oifname "tuncli0" accept
+		meta mark 354 accept
+		meta oifkind "bridge" accept
+		ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th dport 53 drop
+		ip6 daddr { fe80::/10, fc00::/7 } meta l4proto { tcp, udp } th dport 53 drop
+		ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } accept
+		ip6 daddr { fe80::/10, fc00::/7 } accept
+		udp sport 68 udp dport 67 accept
+		udp sport 546 udp dport 547 ip6 daddr ff02::1:2 accept
+		meta l4proto ipv6-icmp icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } ip6 hoplimit 255 accept
+	}
+
+	chain forward {
+		type filter hook forward priority -150; policy drop;
+		meta iifkind "bridge" meta oifkind "bridge" accept
+		meta iifkind "bridge" oifname "tuncli0" accept
+		iifname "tuncli0" meta oifkind "bridge" ct state established,related accept
+	}
+}

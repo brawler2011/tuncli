@@ -1,0 +1,22 @@
+[Unit]
+Description=tuncli VPN (mihomo)
+Wants=tuncli-guard.service
+After=tuncli-guard.service network-pre.target
+# Keep retrying forever: while mihomo is down the kill switch blocks traffic.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStartPre=@BIN@ render --write
+ExecStart=@MIHOMO@ -d /var/lib/tuncli -f /etc/tuncli/config.yaml
+ExecStartPost=@BIN@ socket-perms
+Restart=always
+RestartSec=2
+StateDirectory=tuncli
+StateDirectoryMode=0700
+RuntimeDirectory=tuncli
+RuntimeDirectoryMode=0755
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
