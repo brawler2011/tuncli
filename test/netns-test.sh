@@ -157,6 +157,13 @@ tuncli select node-a >/dev/null
 expect "internet via VPN" "$(fetch http://198.51.100.80:8080/)" "198.51.100.80|203.0.113.10|192.168.50.1"
 expect "domain via fake-ip + DNS hijack" "$(fetch http://target.test:8080/)" "198.51.100.80|203.0.113.10|192.168.50.1"
 expect "LAN direct" "$(fetch http://192.168.50.1:8080/)" 192.168.50.2
+# NetworkManager's connectivity check binds its socket to the uplink.
+bound=$(curl -s --max-time 3 --interface lan0 http://target.test:8080/ | sed -n 's/^client=//p' | grep . || echo blocked)
+expect "socket bound to uplink, fake-ip domain, via VPN" "$bound" "198.51.100.80|203.0.113.10|192.168.50.1"
+bound=$(curl -s --max-time 3 --interface lan0 http://198.51.100.80:8080/ | sed -n 's/^client=//p' | grep . || echo blocked)
+expect "socket bound to uplink, real IP, still blocked" "$bound" blocked
+redir_lan=$(S timeout 3 bash -c 'exec 3<>/dev/tcp/192.168.50.2/2081' 2>&1 && echo open || echo blocked)
+expect "redir port closed to the LAN" "$redir_lan" blocked
 expect "bridge (Docker) reachable" "$(fetch http://172.30.0.2:8080/)" 172.30.0.1
 expect "container internet via VPN" "$(fetch http://198.51.100.80:8080/ "$ctr")" "198.51.100.80|203.0.113.10|192.168.50.1"
 expect "SOCKS5 127.0.0.1:2080" "$(curl -s --max-time 3 -x socks5h://127.0.0.1:2080 http://target.test:8080/ | sed -n 's/^client=//p')" "198.51.100.80|203.0.113.10|192.168.50.1"
@@ -201,6 +208,8 @@ wait "$client" 2>/dev/null || true
 sleep 0.5
 expect "internet blocked after crash (fail-closed)" "$(fetch http://198.51.100.80:8080/)" blocked
 expect "container blocked after crash" "$(fetch http://198.51.100.80:8080/ "$ctr")" blocked
+bound=$(curl -s --max-time 3 --interface lan0 http://198.18.0.4:8080/ | sed -n 's/^client=//p' | grep . || echo blocked)
+expect "socket bound to uplink blocked after crash" "$bound" blocked
 start_client
 expect "recovers after restart" "$(fetch http://198.51.100.80:8080/)" "198.51.100.80|203.0.113.10|192.168.50.1"
 

@@ -51,6 +51,13 @@ func TestDefaults(t *testing.T) {
 	if tun["enable"] != true || tun["device"] != TunDevice || tun["strict-route"] != true {
 		t.Fatalf("tun: %v", tun)
 	}
+	ls := m["listeners"].([]any)
+	if l := ls[0].(map[string]any); len(ls) != 1 || l["type"] != "redir" || l["port"] != RedirPort || l["listen"] != "0.0.0.0" {
+		t.Fatalf("listeners: %v", ls)
+	}
+	if m["dns"].(map[string]any)["fake-ip-range"] != FakeIPRange {
+		t.Fatalf("fake-ip-range: %v", m["dns"])
+	}
 	sub := m["proxy-providers"].(map[string]any)["sub"].(map[string]any)
 	if sub["url"] != input().Subscription {
 		t.Fatalf("url not preserved: %v", sub["url"])
@@ -74,6 +81,9 @@ func TestProxyModeAndDirectDefault(t *testing.T) {
 	m := parse(t, in)
 	if tun := m["tun"].(map[string]any); tun["enable"] != false || len(tun) != 1 {
 		t.Fatalf("tun in proxy mode: %v", tun)
+	}
+	if _, ok := m["listeners"]; ok {
+		t.Fatal("redir listener in proxy mode (no guard to DNAT to it)")
 	}
 	if r := rules(m); r[len(r)-1] != "MATCH,DIRECT" {
 		t.Fatalf("last rule %q", r[len(r)-1])
