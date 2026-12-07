@@ -191,9 +191,13 @@ func Config(in Input) ([]byte, error) {
 	}
 	if st.Mode == state.Tun {
 		c.Tun = tun{
-			Enable:              true,
-			Device:              TunDevice,
-			Stack:               "system",
+			Enable: true,
+			Device: TunDevice,
+			// gvisor handles TCP in userspace. The system stack hands TUN
+			// connections to a local listener as inbound traffic on the TUN,
+			// which host firewalls with an input DROP policy (ufw on Omarchy)
+			// drop, leaving only UDP (DNS, QUIC) working.
+			Stack:               "gvisor",
 			AutoRoute:           true,
 			AutoDetectInterface: true,
 			StrictRoute:         true,
